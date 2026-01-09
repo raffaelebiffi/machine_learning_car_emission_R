@@ -1,0 +1,610 @@
+---
+title: "Progetto Data Mining"
+author: "Biffi Raffaele - Brusa Dario - Modugno Simone"
+date: "2025-04-08"
+output: html_document
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+In questo progetto analizzeremo il dataset **New_Cars_Price**
+(<https://www.kaggle.com/datasets/prassanth/new-cars-price-2019>), il
+quale riporta dati tecnici relativi a più di 30'000 modelli di auto
+messi in vendita nel 2019. Abbiamo deciso di effettuare una
+classificazione dei vari modelli in base al consumo di carburante, in
+modo da verificare quali siano i fattori che influenzano l'efficienza e
+per poter creare un modello predittivo sulla base di questi parametri.
+
+Utilizzeremo le seguenti library: cowplot - mice - tidyverse - tree -
+ISLR - class - MASS - biotools - car - caret - ROCR - naniar -corrplot.
+
+## Dataset
+
+Il dataset comprende 32316 osservazioni e 57 colonne. Per ridurre la
+complessità del modello e per fattori di efficienza computazionale
+abbiamo deciso di selezionare solamente le 15 variabili ritenute da noi
+le più rappresentative per il nostro fine:
+
+-   **Model**: Marca, modello e allestimento dell'auto
+-   **MSRP**: Prezzo di listino
+-   **Pass.Capacity**: Passeggeri trasportabili dall'auto
+-   **Pass.Doors**: Numero di porte dell'auto
+-   **Wheelbase**: Distanza tra le due ruote (passo)
+-   **Height**: Altezza
+-   **Fuel.Tank**: Capacità del serbatoio
+-   **Torque**: Coppia
+-   **Hp**: Cavalli motore
+-   **Displacement**: Cilindrata
+-   **Transmission**: Trasmissione dell'auto
+-   **Frontwidth**: Larghezza del frontale dell'auto
+-   **Pass.volume**: Volume disponibile per i passeggeri
+-   **Weight**: Peso dell'auto
+-   **Fuel_Economy**: Consumo di carburante (Variabile target)
+
+Carichiamo il dataset e eliminiamo le altre colonne:
+
+```{r, results='hide', warning=FALSE, message=FALSE}
+library(cowplot)
+library(mice)
+library(tidyverse)
+library(tree)
+library(ISLR)
+library(car)
+library(caret)
+library(MASS)
+library(class)
+library(ROCR)
+library(biotools)
+library(naniar)
+library(corrplot)
+
+
+#SETTARE LA WORKING-DIRECTORY CHE SI INTENDE UTILIZZARE
+
+data <- read.csv("data/New_cars_price.csv", header=T)
+
+data <- data[,c(1,2,3,8,9,12,13,14,15,16,17,18,20,21,22)]
+```
+
+```{r, warning=FALSE, message=FALSE}
+head(data, n=3)
+str(data)
+```
+
+## Sistemazione e codifica delle variabili
+
+Dal comando *str(data)*, possiamo notare come molte variabili
+necessitino di una ricodifica prima di effettuare la classificazione.
+Rendiamo numerica la variabile **MSRP** in questo modo: escludiamo il
+carattere \$ e poi la ","; dopodiché lo rendiamo un intero. Escludiamo
+dal dataset le osservazioni con *NA* nella variabile **Fuel_Economy**.
+Rendiamo numeriche anche le altre variabili codificate come *character*.
+Eliminiamo poi da **Hp** e **Torque** il numero di giri in cui l'auto
+raggiunge il valore di queste variabili. Manteniamo per **Displacement**
+solo la cilindrata in litri. Dopodiché codifichiamo con un ciclo for la
+variabile **Transmission** come binaria: 1 per *cambio automatico* e 0
+per *cambio manuale*. Impostiamo la variabile target (**Fuel.Economy**)
+come binaria: 0 = *Alto Consumo*, 1 = *Basso Consumo*; come soglia
+scegliamo un valore vicino alla media per ottenere classi il più
+possibile bilanciate.
+
+```{r, results='hide', warning=FALSE, message = FALSE}
+data$MSRP <- substr(data$MSRP, 2, nchar(data$MSRP))
+data$MSRP <- gsub(",", "", data$MSRP)
+data$MSRP <- as.numeric(data$MSRP)
+
+data$Fuel_Economy <- as.numeric(data$EPA.Fuel.Economy.Est...City..MPG.)
+data <- data[-which(is.na(data$Fuel_Economy)),]
+data <- data[, - 3]
+
+data$Base.Curb.Weight..lbs. <- as.numeric(data$Base.Curb.Weight..lbs.)
+data$Height..Overall..in. <- as.numeric(data$Height..Overall..in.)
+data$Fuel.Tank.Capacity..Approx..gal. <- 
+  as.numeric(data$Fuel.Tank.Capacity..Approx..gal.)
+data$SAE.Net.Torque...RPM <- substr(data$SAE.Net.Torque...RPM, 1, 3)
+data$SAE.Net.Torque...RPM <- as.numeric(data$SAE.Net.Torque...RPM)
+data$SAE.Net.Horsepower...RPM <- substr(data$SAE.Net.Horsepower...RPM, 1, 3)
+data$SAE.Net.Horsepower...RPM <- as.numeric(data$SAE.Net.Horsepower...RPM)
+
+unique(data$Trans.Description.Cont.) #"HD Manual w/OD" lo sistemo a mano, 
+#poi gli altri manual iniziano per manual, altrimenti sono tutti auto
+for (i in 1:length(data$Trans.Description.Cont.)){
+  if (data$Trans.Description.Cont.[i] == "HD Manual w/OD") {
+    data$Trans.Description.Cont.[i] <- 0
+  } else if (substr(data$Trans.Description.Cont.[i],1,6) == "Manual") {
+    data$Trans.Description.Cont.[i] <- 0
+  } else if (substr(data$Trans.Description.Cont.[i],1,6) == "manual") {
+    data$Trans.Description.Cont.[i] <- 0
+  } else {
+    data$Trans.Description.Cont.[i] <- 1
+  }
+}
+```
+
+```{r}
+summary(data$Fuel_Economy)
+data$Fuel_Economy <- factor(ifelse(data$Fuel_Economy < 19,0,1)) #se < 19 consumo elevato
+
+data$Trans.Description.Cont. <- as.numeric(data$Trans.Description.Cont.)
+data$Displacement <- substr(data$Displacement,1,3)
+data$Displacement <- as.numeric(data$Displacement)
+
+#Ora tutte le variabili sono "comode" per classificazione
+
+colnames(data) <- c("Model", "MSRP", "Pass.Capacity", "Pass.Doors",
+                    "Weight", "Pass.Volume", "Wheelbase", "Front.Width",
+                    "Height", "Fuel.Tank", "Torque", "Hp", "Displacement",
+                    "Transmission", "Fuel.Economy")
+
+```
+
+## Gestione NA e correlazioni
+
+Controlliamo la presenza di missing values e troviamo la loro
+percentuale per ogni variabile:
+
+```{r}
+vis_miss(data)
+
+cor_matrix <- cor(data[,2:14], use = "complete.obs")
+
+corrplot(cor_matrix,  method="color", type="upper", 
+         addCoef.col = "black", tl.col="black",
+         tl.srt=45, diag=FALSE 
+)
+```
+
+Le variabili con NA sono: **Weight** con 30%, **Pass.Vol** con 39%,
+**Frontwidth** con 27%. Le altre sono tutte inferiori all'1%.
+
+Eliminiamo le variabili Pass.Volume e Front.Width, molto correlate con
+altre variabili e con un elevato numero di NA. Cerchiamo di mantenere la
+variabile Weight che dovrebbe essere molto indicativa per il consumo di
+carburante, imputando valori al posto degli NA. Eliminiamo le altre
+poche osservazioni contenenti NA (ampiamente sotto la soglia comune del
+5%).
+
+```{r, results='hide', warning=FALSE, message=FALSE}
+
+data <- data[,-c(6,8)]
+data <- data %>%
+  filter(if_all(-Weight, ~ !is.na(.)))
+
+#IMPUTAZIONE NA
+mice <- data.frame(
+  Originale = data$Weight,
+  pmm = complete(mice(data[,2:12], method = "pmm", donors=10, ridge=0.0001))$Weight,
+  norm.predict = complete(mice(data[,2:12], method = "norm.predict", ridge=0.05))$Weight
+)
+```
+
+```{r, message=FALSE, warning=FALSE}
+originale <- ggplot(mice, aes(x = Originale)) +
+  geom_histogram(fill = "green", color = "black", position = "identity") +
+  ggtitle("Distribuzione originale") +
+  theme_classic()
+Pmm <- ggplot(mice, aes(x = pmm)) +
+  geom_histogram(fill = "blue", color = "black", position = "identity") +
+  ggtitle("Imputazione pmm") +
+  theme_classic()
+normp <- ggplot(mice, aes(x = norm.predict)) +
+  geom_histogram(fill = "red", color = "black", position = "identity") +
+  ggtitle("Imputazione norm.predict") +
+  theme_classic()
+
+plot_grid(originale, Pmm, normp, nrow = 2, ncol = 2)
+```
+
+Abbiamo provato ad imputare valori con diversi metodi del pacchetto
+*mice* (escludendo la variabile target) ma nessuno sembra riportare valori accettabili, come i 2 qua riportati. Vengono sempre create forti code a destra, probabilmente dovute a multicollinearità. Un'altra ragione potrebbe essere che gli NA non siano di tipologia MAR. Data la forte correlazione con **fuel.tank** decidiamo di scartare anche **Weight**. Dopodiché proseguiamo con una verifica dei boxplot delle variabili.
+
+```{r,results='hide'}
+data <- data[,-5]
+boxplot(data[,2:12])
+hist(data$MSRP) 
+data$MSRP <- log(data$MSRP)
+```
+
+**MSRP** assume una forma asimmetrica con forte coda a destra e abbiamo
+deciso di applicare una trasformazione logaritmica per farle assumere
+una forma normale. Proseguendo a step notiamo che questo trend è
+'ricorrente' anche per altre variabili e procediamo a sistemarle. Dai boxplot inoltre possiamo notare forti presenze di outlier ma ciò è dovuto solamente alla modalità di costruzione di questo grafico (IQR) e alla particolare distribuzione di queste variabili. Supponendo che i dati siano corretti decidiamo di tenerli.
+
+```{r,results='hide', fig.show='hide'}
+boxplot(data[,2:12])
+hist(data$MSRP) 
+data$MSRP <- log(data$MSRP)
+boxplot(data[,2:12])
+hist(data$Torque)
+data$Torque <- log(data$Torque)
+hist(data$Hp)
+data$Hp <- log(data$Hp)
+boxplot(data[,2:12])
+hist(data$Wheelbase)
+data$Wheelbase <- log(data$Wheelbase)
+hist(data$Fuel.Tank)
+data$Fuel.Tank <- log(data$Fuel.Tank)
+boxplot(data[,3:12]) 
+```
+
+## Splitting dei dati
+
+Dividiamo il dataset in *Training*, *Validation* e *Test* set.
+
+```{r}
+train_size <- floor(0.80*nrow(data))
+set.seed(666)
+train_index <- sample(seq_len(nrow(data)), size = train_size)
+training <- data[train_index, ]
+test <- data[-train_index, ]
+subtrain_size <- floor(0.65*nrow(training))
+subtrain_index <- sample(seq_len(nrow(training)), size = subtrain_size)
+validation <- training[-subtrain_index, ]
+training <- training[subtrain_index, ]
+```
+
+Possiamo vedere come le classi siano ben bilanciate in ciascun set:
+
+```{r}
+round(prop.table(table(training$Fuel.Economy)), 3)
+round(prop.table(table(validation$Fuel.Economy)), 3)
+round(prop.table(table(test$Fuel.Economy)), 3)
+```
+
+Dopodiché per concludere il data pre-processing standardizziamo, con i
+parametri del training set, le variabili dati i diversi intervalli in
+cui variano.
+
+```{r}
+media <- colMeans(training[,2:11])
+dev_std <- apply(training[,2:11], 2, sd)
+
+training[,2:11] <- scale(training[,2:11], center = media, scale = dev_std)
+validation[,2:11] <- scale(validation[,2:11], center = media, scale = dev_std)
+test[,2:11] <- scale(test[,2:11], center = media, scale = dev_std)
+```
+
+## ALBERI DECISIONALI
+
+Come primo metodo di classificazione testiamo gli *Alberi Decisionali*
+per classificare i modelli di auto in base ai consumi di carburante.
+Iniziamo creando un training senza specificare la grandezza dell'albero.
+
+```{r}
+tree.Fuel.Economy <- tree(Fuel.Economy ~. - Model , training)
+
+summary(tree.Fuel.Economy)
+plot(tree.Fuel.Economy)
+text(tree.Fuel.Economy, pretty = 0)
+
+tree.pred <- predict(tree.Fuel.Economy , validation[,-12] , type = "class")
+confusionMatrix(tree.pred, validation$Fuel.Economy)
+
+```
+
+L'albero designato ha una size pari a 6. Possiamo vedere che la
+cilindrata (**Displacement**) è sicuramente la variabile più importante:
+dato un valore di essa "basso", l'auto è sicuramente a basso consumo.
+Altrimenti, può risultare a basso consumo solo se l'altezza (**Height**)
+dell'auto e la cilindrata non superano una soglia abbastanza alta.
+Questo è dato dal fatto che una macchina con una cilindrata media può
+comunque consumare poco se la macchina risulta essere bassa e quindi
+probabilmente più leggera. Anche l'accuracy del test set conferma ciò
+dato l'ottimo valore di 89% riscontrato.
+
+Notiamo che il nodo riguardante **Hp** sembra irrilevante, quindi
+decidiamo di applicare la tecnica di *pruning* per eliminarlo.
+
+```{r}
+cvtree <- cv.tree(tree.Fuel.Economy , FUN = prune.misclass)
+par(mfrow = c(1, 2))
+plot(cvtree$size , cvtree$dev, type = "b")
+plot(cvtree$k, cvtree$dev, type = "b")
+```
+
+I valori migliori sembrano 2,5,6: decidiamo quindi di provare i due
+alberi con size pari a 5 e a 2.
+
+```{r}
+prune.tree <- prune.misclass(tree.Fuel.Economy , best = 5 )
+plot(prune.tree)
+text(prune.tree , pretty = 0)
+
+cvtree.pred <- predict(prune.tree , validation[,-12] , type = "class")
+confusionMatrix(cvtree.pred, validation$Fuel.Economy)
+```
+
+Come previsto è stato tolto il nodo riguardante Hp e infatti l'accuracy
+è rimasta invariata dato che sembrerebbe essere poco rilevante ; allora
+decidiamo di considerare, per ora, questo come albero migliore in quanto
+riporta lo stesso valore di accuracy ma avendo un size minore, avremo
+una minore probabilità di overfitting.
+
+Proviamo ora l'albero con size pari a 2.
+
+```{r}
+prune.tree.2 <- prune.misclass(tree.Fuel.Economy , best = 2 )
+
+plot(prune.tree.2)
+text(prune.tree.2 , pretty = 0)
+
+cvtree.pred.2 <- predict(prune.tree.2 , validation[,-12] , type = "class")
+confusionMatrix(cvtree.pred.2, validation$Fuel.Economy)
+
+par(mfrow=c(1,1))
+```
+
+Notiamo un albero che mantiene solo il nodo principale legato alla
+cilindrata del auto e presenta un'accuracy leggermente inferiore agli
+altri due; il problema è che questo comporta uno sbilanciamento
+dell'errore verso i falsi negativi, ovvero auto considerate dispendiose
+in termini di carburante quando in realtà non lo sono.
+
+Decidiamo quindi di mantenere come albero migliore quello con size pari
+a 5.
+
+## CLASSIFICAZIONE KNN
+
+Ora utilizzeremo un altro metodo di classificazione: *l’algoritmo
+K-Nearest Neighbors (KNN)*. Per la selezione del parametro k, ovvero il
+numero di vicini considerati nella fase di classificazione, abbiamo
+optato per un approccio empirico, testando un modello per ogni valore da
+2 a 10 in modo da scegliere quello con la più bassa percentuale di
+errore sul validation set. Inoltre abbiamo scelto deliberatamente di
+escludere k = 1, in quanto questo valore tende a produrre modelli
+fortemente influenzati dal rumore presente nei dati, comportando un
+elevato rischio di overfitting.
+
+```{r}
+calc_class_err = function(actual, predicted) { mean(actual != predicted) }
+set.seed(10)
+k_to_try <- 2:10
+err_k <- rep(x = 0, times = length(k_to_try)) 
+for (i in seq_along(k_to_try)) {
+  pred = knn(train = training[,2:11],
+             test = validation[,2:11], cl = training[,12],
+             k = k_to_try[i])
+  err_k[i] <- calc_class_err(validation[,12], pred) }
+
+plot(k_to_try, err_k, type = "b", col = "dodgerblue", cex = 1, pch = 20,
+     xlab = "k, number of neighbors", ylab = "classification error", 
+     main = "(Test) Error Rate vs Neighbors")
+```
+
+Il grafico dell’analisi dell’errore di classificazione al variare di k
+ha evidenziato un minimo in corrispondenza di k = 3 quindi utilizzeremo
+questo valore per effettuare la previsione finale.
+
+```{r}
+pred = knn(train = training[,2:11],
+           test = validation[,2:11], cl = training[,12],
+           k = 3)
+
+confusionMatrix(pred, validation$Fuel.Economy)
+```
+
+La matrice di confusione ottenuta ha mostrato livelli di accuracy,
+sensitivity e specificity prossimi al 95%, dimostrando grande capacità
+nella classificazione.
+
+## REGRESSIONE LOGISTICA
+
+Successivamente abbiamo deciso di provare ad applicare anche il metodo
+della *Regressione Logistica*. Il modello iniziale è stato stimato
+includendo tutte le variabili esplicative disponibili.
+
+```{r}
+class.glm <- glm(Fuel.Economy ~., family = 'binomial', data = training[,-1])
+summary(class.glm)
+```
+
+Dall’analisi del modello completo è emerso che la variabile **HP**
+presenta un p-value non significativo, suggerendo una scarsa rilevanza
+nel contesto predittivo. Per migliorare l’adattamento del modello
+abbiamo deciso di proseguire con una selezione automatica delle
+variabili tramite il criterio AIC, in particolare una stepwise selection
+in entrambe le direzioni.
+
+```{r}
+mod <- stepAIC(class.glm, direction = "both", trace = FALSE)
+summary(mod)
+anova(mod, test = 'Chisq') 
+outlierTest(mod)
+par(mfrow=c(2,2))
+plot(mod)
+par(mfrow=c(1,1))
+```
+
+Il modello selezionato ha effettivamente escluso la variabile HP,
+confermando la sua irrilevanza statistica. La devianza residua e ANOVA
+con test chi-quadro hanno indicato una buona aderenza del modello ai
+dati. Per quanto riguarda la diagnostica, il test per gli outlier non ha
+rilevato osservazioni con p-value di Bonferroni sotto lo 0.5, mentre i grafici default di R evidenziano alcune criticità rilevanti. Dal grafico Residuals vs Fitted si osserva la presenza di outlier a valori estremi, suggerendo una possibile violazione dell’assunzione di omoschedasticità. Il Q-Q plot dei residui standardizzati mostra una deviazione significativa dalla linea teorica nella coda, indicando una non normalità dei residui. Il grafico Scale-Location conferma l’eteroschedasticità, mostrando un aumento della varianza dei residui con il livello dei valori predetti. Infine, nel plot Residuals vs Leverage, emergono alcune osservazioni potenzialmente influenti, come indicato dalle curve di distanza di Cook. Per ora decidiamo comunque di portare avanti questo modello per confrontarlo con gli altri.
+
+```{r}
+pred <- predict(mod, newdata=validation[,-1], type="response")
+class_pred <- ifelse(pred > 0.5, 1, 0)
+confusionMatrix(as.factor(class_pred), validation$Fuel.Economy)
+```
+
+Infine, il modello è stato utilizzato per effettuare previsioni sul
+validation set. Le probabilità previste sono state trasformate in classi
+mediante la soglia di 0.5. La matrice di confusione ottenuta ha mostrato
+un’accuratezza del 89%, con una sensibilità del 91% e una specificità
+dell’88%, indicando buone prestazioni nella classificazione di entrambe
+le classi.
+
+## ANALISI DISCRIMINANTE LINEARE E QUADRATICA
+
+Come ultimo metodo di classificazione abbiamo deciso di procedere con
+*l'Analisi Discriminante Lineare e Quadratica*; per far si che si possa
+proseguire in tal senso dobbiamo verificare che vengano rispettate le
+assunzioni per essere certi che l'analisi possa essere corretta.
+Inizialmente abbiamo valutato se la distribuzione delle nostre variabili
+possa essere approssimata come una distribuzione normale.
+
+```{r}
+featurePlot(x=training[,c(2:11)],
+                   y=training$Fuel.Economy, plot="density", 
+                   scales = list(x=list(relation="free"),
+                                 y=list(relation="free")),
+                   adjust=1.5, pch="|", layout=c(2,5), 
+                   auto.key=list(columns=2))
+```
+
+Dal grafico notiamo che, tra le distribuzioni delle classi distinte per
+variabile, è difficile trovarne simili ad una normale, allora scegliamo un approccio diverso per valutare la normalità
+delle classi con i grafici qqnorm.
+
+```{r}
+par(mfrow=c(2,2))
+for(i in 2:11) {
+  qqnorm(training[training$Fuel.Economy==0,i], main = c(colnames(training)[i], "0")); qqline(training[training$Fuel.Economy==0,i], col="red")
+  qqnorm(training[training$Fuel.Economy==1,i], main = c(colnames(training)[i], "1")); qqline(training[training$Fuel.Economy==1,i], col="red")
+  }
+par(mfrow=c(1,1))
+```
+
+I grafici ci mostrano che MSRP, Wheelbase, Hight, Fuel.Tank, Torque, Hp
+restituiscono un adattamento di distribuzione abbastanza buono. Quindi
+ora possiamo procedere con verifica dell'assunzione di omoschedasticità.
+
+```{r}
+featurePlot(x=training[,c(2,5,6,7,8,9)],
+                   y=training$Fuel.Economy, plot="box",
+                   scales=list(y=list(relation="free"),
+                               x=list(rot=90)),layout=c(3,3))
+```
+
+Anche questi grafici ci permettono di controllare se l'ipotesi di cui
+abbiamo bisogno venga rispettata, ma in questo caso notiamo che non è
+presente omoschedasticità tra le classi; questa ipotesi viene confermata
+dal BoxM test che restituisce un p.value basso per cui andremo a
+rifiutare l'ipotesi H0 di presenza di omoschedasticità tra le classi.
+
+```{r}
+boxM(training[,c(2,5,6,7,8,9)], training$Fuel.Economy)
+```
+
+Di conseguenza andremo a scartare l'analisi discriminante lineare e
+andremo a considerare solo l'analisi discriminante quadratica.
+
+```{r}
+data_qda<-qda(training$Fuel.Economy~MSRP+Wheelbase+Fuel.Tank+Torque+Hp, data=training[,-1])
+data_qda
+```
+
+Una volta svolta l'analisi con qda possiamo andare a calcolare il suo
+class error per le classi di appartenenza delle osservazioni, che
+risulta essere del circa del 14%.
+
+```{r}
+data_qda_trn_pred<-predict(data_qda, training)$class
+data_qda_vld_pred<-predict(data_qda, validation)$class
+
+calc_class_error<-function(actual, predicted){
+  mean(actual!=predicted)
+}
+calc_class_error(predicted = data_qda_vld_pred, actual = validation$Fuel.Economy)
+confusionMatrix(data_qda_vld_pred, validation$Fuel.Economy) #86% accuracy
+```
+
+## TEST E SCELTA FINALE DEL MODELLO
+
+Dopo aver addestrato diverse tipologie di modelli di classificazione,
+terminiamo generando previsioni con i dati del test set e verificando
+quale risulta essere il migliore; per fare ciò ci baseremo sul valore di
+*accuracy* e valuteremo la curva *ROC* (che ci indica il comportamento
+dei falsi positivi) insieme al valore di *AUC* (il miglior metodo di
+classificazione avrà l'AUC più vicino a 1).
+
+Partendo dall'accuracy ricaveremo:
+
+```{r}
+test.tree <- predict(prune.tree , test[,-12] , type = "class")
+confusionMatrix(test.tree, test$Fuel.Economy)$overall['Accuracy']
+
+test.knn <- knn(train = training[,2:11], test = test[,2:11], cl = training[,12], k = 3)
+confusionMatrix(test.knn, test$Fuel.Economy)$overall['Accuracy']
+
+test.qda <- predict(data_qda, test)$class
+confusionMatrix(test.qda, test$Fuel.Economy)$overall['Accuracy']
+
+test.glm <- predict(mod, newdata=test[,-1], type="response")
+class_pred <- ifelse(test.glm > 0.5, 1, 0)
+confusionMatrix(as.factor(class_pred), test$Fuel.Economy)$overall['Accuracy']
+```
+
+Da questa prima analisi possiamo ben notare che la classificazione KNN
+risulta la migliore con un accuratezza pari al 95.42%. Ora vogliamo
+verificare che questo sia vero anche tramite il calcolo dell'AUC:
+
+```{r}
+tree.prob <- predict(prune.tree , test[, -12] , type = "vector")
+pred_roctree <- prediction(tree.prob[,2], test[, 12])
+perf_tree<- performance(pred_roctree,"tpr","fpr")
+auc_tree <- performance(pred_roctree, measure = "auc")@y.values
+auc_tree
+
+model <- knn(train = training[,2:11], test = test[,2:11], cl = training[,12], k = 3, prob = T)
+prob_knn <- attributes(model)$prob
+prob_knn <- 2*ifelse(model == "0", 1-prob_knn, prob_knn) - 1
+pred_rocknn <- prediction(prob_knn, test[, 12])
+perf_knn<- performance(pred_rocknn,"tpr","fpr")
+auc_knn <- performance(pred_rocknn, measure = "auc")@y.values
+auc_knn
+
+pred_qda <- predict(data_qda, test)
+pred_rocqda <- prediction(pred_qda$posterior[,2], test[, 12])
+perf_qda<- performance(pred_rocqda,"tpr","fpr")
+auc_qda <- performance(pred_rocqda, measure = "auc")@y.values
+auc_qda
+
+pred_roclogit <- prediction(test.glm, test[, 12])
+perf_logit <- performance(pred_roclogit,"tpr","fpr")
+auc_logit <- performance(pred_roclogit, measure = "auc")@y.values
+auc_logit
+
+par(mfrow = c(1, 4))
+plot(perf_logit, colworize = TRUE, main = "Regressione Logistica")
+plot(perf_qda, colorize = TRUE, main = "Analisi Discriminante Quadratica")
+plot(perf_knn, colorize = TRUE, main = "3-NN")
+plot(perf_tree, colorize = TRUE, main = "Albero Decisionale")
+```
+
+Anche la misura dell'AUC e la struttura dei grafici della curva ROC
+confermano che la classificazione KNN risulta migliore in assoluto con
+un valore dell'AUC di 0.9828.
+
+## CONCLUSIONI
+
+In conclusione, possiamo affermare che dopo aver selezionato le
+variabili utili all'analisi, aver elaborato il dataset escludendo e
+imputando i valori mancanti, aver utilizzato diversi metodi di
+classificazione per decidere quale descrivesse meglio il consumo del
+modello della macchina, possiamo definire come miglior metodo di
+classificazione per il nostro dataset la classificazione KNN-3 che ci
+permette di riconoscere se un modello di macchina ha un Alto Consumo di
+carburante (0) o un Basso Consumo (1).
+Questa analisi presenta ottimi valori nelle metriche di valutazione, in 
+particolare per il KNN-3, dimostrandosi ottimale per la classificazione 
+richiesta.
+I limiti di questa analisi possono essere la mancanza di variabili che, 
+intuitivamente, possono influenzare il consumo di carburante, come il peso 
+dell'automobile o la tipologia di carburante, o l'elevata potenza computazionale
+richiesta dall'algoritmo KNN, data la necessità di calcolare tutte le distanze 
+tra le osservazioni.
+Questo tipo di analisi potrebbe trovare utilizzi nel mondo reale in vari 
+settori: per esempio la classificazione delle automobili autorizzate ad 
+entrare in città trafficate data l'alta correlazione tra consumo di carburante
+e inquinamento atmosferico.
+
+
+
+
+
+
+
+
+
